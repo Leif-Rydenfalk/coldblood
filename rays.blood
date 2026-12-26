@@ -1,0 +1,98 @@
+// foreman/win-8582 · Bounded visibility queries. Directions need not be unit length.
+namespace coldblood
+
+// Analytic circle intersection in 2D. Use the far root from inside the circle.
+// A segment from origin to target uses direction = target-origin and limit = 1.
+pub fn circle_hit(cx: f64, cy: f64, r: f64, dx: f64, dy: f64, near: f64, limit: f64) -> f64 {
+    let a = dx*dx + dy*dy
+    if a <= 0.0 || r <= 0.0 || near >= limit { return limit }
+    let b = cx*dx + cy*dy
+    let cross = cx*dy - cy*dx
+    let disc = a*r*r - cross*cross
+    if disc < 0.0 { return limit }
+    let root = std.f64.sqrt(disc)
+    let t = (b-root)/a
+    if t < near { t = (b+root)/a }
+    if t >= near && t < limit { return t }
+    limit
+}
+
+// Each ray and primitive occupies three float4 words, each hit two.
+// Queries can share geometry or select disjoint scenes from one buffer.
+pub fn ray_source() -> str {
+    r#"
+inline float4 cb_surface(float3 o, float3 d, float lo, float hi, float4 a, float3 b, float3 c) {
+    float4 miss=(float4)(0,0,0,hi);
+    float t;
+    float3 n;
+    if (a.w>0) {
+        float3 v=a.xyz-o;
+        float dd=dot(d,d), proj=dot(v,d);
+        float3 w=cross(v,d);
+        float det=dd*a.w*a.w-dot(w,w);
+        if(det<0) return miss;
+        float root=sqrt(det);
+        t=(proj-root)/dd;
+        if(t<lo) t=(proj+root)/dd;
+        n=d*t-v;
+    } else if(a.w==-1) {
+        float3 u=b-a.xyz, v=c-a.xyz, w=o-a.xyz, p=cross(d,v);
+        float det=dot(u,p);
+        if(det==0) return miss;
+        float x=dot(w,p)/det;
+        float3 q=cross(w,u);
+        float y=dot(d,q)/det;
+        if(x<0 || y<0 || x+y>1) return miss;
+        t=dot(v,q)/det;
+        n=cross(u,v);
+    } else if(a.w==-2) {
+        float den=dot(b,d);
+        if(den==0) return miss;
+        t=dot(a.xyz-o,b)/den;
+        n=b;
+    } else if(a.w==-3) {
+        float enter=-INFINITY, leave=INFINITY;
+        float3 en=(float3)(0), ex=(float3)(0);
+        for(int j=0;j<3;j++) {
+            if(b[j]<=a[j]) return miss;
+            if(d[j]==0) {
+                if(o[j]<a[j] || o[j]>b[j]) return miss;
+                continue;
+            }
+            float l=(a[j]-o[j])/d[j], h=(b[j]-o[j])/d[j];
+            float3 axis=(float3)(0);
+            axis[j]=sign(d[j]);
+            if(fmin(l,h)>enter) {enter=fmin(l,h); en=-axis;}
+            if(fmax(l,h)<leave) {leave=fmax(l,h); ex=axis;}
+        }
+        if(enter>leave) return miss;
+        t=enter<lo?leave:enter;
+        n=enter<lo?ex:en;
+    } else return miss;
+    if(!(t>=lo && t<hi) || !(dot(n,n)>0)) return miss;
+    return (float4)(normalize(n),t);
+}
+
+__kernel void cb_trace(__global const float4 *rays, __global const float4 *scene,
+                       __global float4 *hits, uint count, uint objects) {
+    size_t i=get_global_id(0);
+    if(i>=count) return;
+    float4 o=rays[3*i], d=rays[3*i+1], range=rays[3*i+2];
+    float4 hit=(float4)(0,0,0,d.w);
+    float4 point=(float4)(0);
+    uint end=min(objects,convert_uint_sat_rtz(range.y));
+    if(dot(d.xyz,d.xyz)>0 && o.w<d.w) {
+        for(uint j=convert_uint_sat_rtz(range.x);j<end;j++) {
+            if(j>=range.z && j<range.w) continue;
+            float4 candidate=cb_surface(o.xyz,d.xyz,o.w,hit.w,scene[3*j],scene[3*j+1].xyz,scene[3*j+2].xyz);
+            if(candidate.w<hit.w) {
+                hit=candidate;
+                point=(float4)(o.xyz+d.xyz*hit.w,(float)(j+1));
+            }
+        }
+    }
+    hits[2*i]=hit;
+    hits[2*i+1]=point;
+}
+"#
+}

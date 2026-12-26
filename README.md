@@ -96,3 +96,32 @@ Hardware WebGPU execution is unverified.
 Run `BLOOD_NO_VERDICT_CACHE=1 blood test --dev --show-output` to print the
 native timings. [Benchmark notes](BENCHMARK.md) cover the comparison with Blood
 BLAS and what it measures. MIT license.
+
+## Ray queries
+
+[Native kernels](rays.blood) and [WebGPU](web/trace.wgsl) share a packed
+FP32 layout. Both use compute shaders and require no hardware ray extension.
+They find the nearest surface by scanning a caller-selected range. No scene
+acceleration structure is built. Keep inputs finite and in local coordinates.
+
+- A ray occupies 12 floats. Pack origin xyz and minimum t, direction xyz and
+  maximum t, then the first and exclusive last object index followed by the
+  first and exclusive last index to ignore. Use 0,0 to suppress no objects.
+  Use a unit direction for distances, or a displacement with t in [0,1)
+  for bounded shadow rays. Zero-length rays miss.
+- A primitive occupies three four-float words A, B and C. A.xyz contains a
+  sphere center, first vertex, plane point or box minimum. A.w selects a
+  positive sphere radius, -1 for a two-sided triangle (B.xyz and C.xyz are
+  its other vertices), -2 for a plane (B.xyz normal) or -3 for an axis-aligned
+  box (B.xyz maximum). Zero unused lanes. Limit indices to 2^24 objects.
+- Each result holds a unit geometric normal xyz and t, then the point xyz
+  and a one-based object ID. A miss returns zero ID and the original maximum t.
+  Coincident hits favor the first primitive. Offset secondary rays away from
+  the surface to avoid self-intersection.
+- Compile `coldblood.ray_source()`, bind rays, geometry and output at slots
+  0–2 on `cb_trace`, and pass u32 ray and object counts at slots 3 and 4.
+  Output capacity must cover all rays. See [native tests](rays_tests.blood).
+- On the web use `const trace = await tracer(device, wgslSource)` from
+  [trace.mjs](web/trace.mjs), then `await trace(rayArray, sceneArray)` with
+  Float32Array inputs. This requires a WebGPU adapter. WGSL passed Naga
+  translation to SPIR-V. Runtime parity on WebGPU is still unverified.

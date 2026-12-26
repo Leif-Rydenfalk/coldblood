@@ -1,0 +1,55 @@
+namespace coldblood
+
+test "circle segments distinguish tangencies exits and occluders beyond the target" {
+    assert circle_hit(3.0,1.0,1.0,6.0,0.0,0.0,1.0) == 0.5
+    assert circle_hit(0.0,0.0,1.0,4.0,0.0,0.001,1.0) == 0.25
+    assert circle_hit(7.0,0.0,1.0,6.0,0.0,0.0,1.0) == 1.0
+    assert circle_hit(1.0,0.0,1.0,0.0,0.0,0.0,1.0) == 1.0
+}
+
+test "closest hits normals masks inside and parallel rays on hardware" {
+    provide { Gpu } {
+        let q = Gpu.open(0)
+        assert q > 0
+        let p = Gpu.program(q, ray_source())
+        assert p != 0
+        let scene: Vec<f32> = [
+            0.0,0.0,5.0,1.0, 0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0,
+            -2.0,-2.0,3.0,-1.0, 2.0,-2.0,3.0,0.0, 0.0,2.0,3.0,0.0,
+            0.0,0.0,7.0,-2.0, 0.0,0.0,-1.0,0.0, 0.0,0.0,0.0,0.0,
+            -1.0,-1.0,1.0,-3.0, 1.0,1.0,2.0,0.0, 0.0,0.0,0.0,0.0
+        ]
+        let rays: Vec<f32> = [
+            0.0,0.0,0.0,0.0, 0.0,0.0,1.0,9.0, 0.0,4.0,0.0,0.0,
+            0.0,0.0,0.0,0.0, 0.0,0.0,1.0,9.0, 0.0,4.0,3.0,4.0,
+            0.0,0.0,0.0,0.0, 0.0,0.0,2.0,9.0, 0.0,4.0,1.0,4.0,
+            0.0,0.0,0.0,0.0, 0.0,0.0,1.0,9.0, 2.0,3.0,0.0,0.0,
+            0.0,0.0,5.0,0.0, 0.0,0.0,1.0,9.0, 0.0,1.0,0.0,0.0,
+            0.0,0.0,1.5,0.0, 1.0,0.0,0.0,9.0, 3.0,4.0,0.0,0.0,
+            2.0,0.0,0.0,0.0, 0.0,0.0,1.0,9.0, 3.0,4.0,0.0,0.0,
+            0.0,0.0,0.0,0.0, 0.0,0.0,1.0,1.0, 0.0,4.0,0.0,0.0,
+            0.0,0.0,0.0,0.0, 1.0,0.0,0.0,9.0, 2.0,3.0,0.0,0.0
+        ]
+        let ids: Vec<f32> = [4.0,2.0,1.0,3.0,1.0,4.0,0.0,0.0,0.0]
+        let t: Vec<f32> = [1.0,3.0,2.0,7.0,1.0,1.0,9.0,1.0,9.0]
+        let result = Vec.filled<f32>(ids.len()*8, -99.0)
+        let a = Gpu.buffer(q, rays.len()*4)
+        let b = Gpu.buffer(q, scene.len()*4)
+        let c = Gpu.buffer(q, result.len()*4)
+        let k = Gpu.kernel(q,p,"cb_trace")
+        assert Gpu.write_f32(q,a,0,rays) == 0
+        assert Gpu.write_f32(q,b,0,scene) == 0
+        assert Gpu.bind(q,k,0,a) == 0 && Gpu.bind(q,k,1,b) == 0 && Gpu.bind(q,k,2,c) == 0
+        assert Gpu.uint(q,k,3,ids.len().to_u32()) == 0 && Gpu.uint(q,k,4,4) == 0
+        let cmd: Vec<u64> = []
+        linear(mut cmd,k,64)
+        assert Gpu.submit(q,cmd,1) == 0 && Gpu.read_f32(q,c,0,mut result) == 0
+        for i in 0..ids.len() {
+            assert result[8*i+7] == ids[i]
+            assert result[8*i+3] == t[i]
+        }
+        assert result[2] == -1.0 && result[10] == 1.0 && result[40] == 1.0
+        assert result[22] == 4.0
+        assert Gpu.close(q) == 0
+    }
+}
