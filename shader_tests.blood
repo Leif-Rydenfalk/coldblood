@@ -1,0 +1,59 @@
+// foreman/win-8582.2 · Two moving Fresnel zone plates, one work item per pixel.
+namespace coldblood
+
+priv fn interference_source() -> str {
+    """
+    __kernel void interference(__global uchar4 *image, uint phase) {
+        uint x = get_global_id(0), y = get_global_id(1);
+        uint w = get_global_size(0), h = get_global_size(1);
+        int dx = (int)x - (int)(w/2), dy = (int)y - (int)(h/2);
+        int l = dx + 13, r = dx - 13;
+        uint a = (uint)(l*l + dy*dy) + phase;
+        uint b = (uint)(r*r + dy*dy) + 3u*phase;
+        uint red = (a & 64u) ? 231u : 17u;
+        uint green = (b & 64u) ? 207u : 31u;
+        image[y*w + x] = (uchar4)(red, green, (a ^ b) & 255u, 255u);
+    }
+    """
+}
+
+test "GPU image shader matches both frames of a rectangular interference pattern" {
+    provide { Gpu } {
+        let q = Gpu.open(0)
+        assert q != 0
+        let program = Gpu.program(q, interference_source())
+        assert program != 0
+        let k = Gpu.kernel(q, program, "interference")
+        assert k != 0
+        let w: u64 = 79
+        let h: u64 = 47
+        let pixels = Vec.filled<u8>(w * h * 4, 0)
+        let image = Gpu.buffer(q, pixels.len())
+        assert image != 0
+        assert Gpu.bind(q, k, 0, image) == 0
+        let commands: Vec<u64> = []
+        dispatch(mut commands, k, w, h, 1, 0, 0, 0)
+        for frame in 0..2 {
+            let phase = frame * 37
+            assert Gpu.uint(q, k, 1, phase.to_u32()) == 0
+            assert Gpu.submit(q, commands, 1) == 0
+            assert Gpu.finish(q) == 0
+            assert Gpu.read(q, image, 0, mut pixels) == 0
+            for i in 0..(w * h) {
+                let x = (i % w).to_i64()
+                let y = (i / w).to_i64() - 23
+                let a = ((x - 26) * (x - 26) + y * y).to_u64() + phase
+                let b = ((x - 52) * (x - 52) + y * y).to_u64() + 3 * phase
+                let red: u8 = if a / 64 % 2 == 1 { 231 } else { 17 }
+                let green: u8 = if b / 64 % 2 == 1 { 207 } else { 31 }
+                assert pixels[4 * i] == red && pixels[4 * i + 1] == green
+                assert pixels[4 * i + 2] == ((a ^ b) % 256).to_u8()
+                assert pixels[4 * i + 3] == 255
+            }
+        }
+        assert Gpu.release(q, image) == 0
+        assert Gpu.release(q, k) == 0
+        assert Gpu.release(q, program) == 0
+        assert Gpu.close(q) == 0
+    }
+}

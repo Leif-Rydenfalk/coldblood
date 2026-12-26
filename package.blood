@@ -1,0 +1,17 @@
+Package {
+    name: "coldblood"
+    version: "0.1.0"
+    caps: []
+    test_deps: [
+        Dep { name: "cold_rings", source: .Git { url: "https://github.com/Leif-Rydenfalk/cold-rings.git", rev: "6f636c1e98e32d23cd5818ac6486959833bcd344" } }
+        Dep { name: "cold_physics", source: .Git { url: "https://github.com/Leif-Rydenfalk/cold-physics.git", rev: "83bb5584482b33ce8e05ccb8ff84efcafe27d669" } }
+        Dep { name: "blas", source: .Blood }
+        Dep { name: "blas.cblas", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["cb_*"]
+        common: Link { c_sources: ["driver.c"] }
+        macos: Link { frameworks: ["OpenCL"] }
+        linux: Link { libs: ["OpenCL"], ld_flags: ["-pthread"] }
+    }
+}

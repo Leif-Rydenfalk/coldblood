@@ -1,0 +1,76 @@
+// foreman/win-8582 · Row-major square FP32 matrix multiplication.
+namespace coldblood
+
+// Bind three disjoint n*n float buffers A, B and C. Dispatch blocked at
+// (n/4,n/4,1) or tall at (n/4,n/8,1). Both overwrite all of C.
+pub fn matrix(n: u32) -> str {
+    if n == 0 || n % 8 != 0 || n > 65528 { return "" }
+    let source = std.bytes.Bytes.new()
+    source.push_str("#define N $n\n")
+    source.push_str(r#"
+// Each work item owns a 4x4 output block. Reuse four adjacent columns
+// across four rows, keeping the partial sums private until the final store.
+__kernel void blocked(__global const float4 *restrict a,
+                      __global const float4 *restrict b,
+                      __global float4 *restrict c) {
+    const uint stride = N/4;
+    uint x = get_global_id(0), y = 4*get_global_id(1);
+    float4 s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    for (uint k = 0; k < stride; ++k) {
+        float4 a0 = a[(y+0)*stride+k], a1 = a[(y+1)*stride+k];
+        float4 a2 = a[(y+2)*stride+k], a3 = a[(y+3)*stride+k];
+        #pragma unroll
+        for (uint t = 0; t < 4; ++t) {
+            float4 row = b[(4*k+t)*stride+x];
+            s0 = fma((float4)(a0[t]), row, s0);
+            s1 = fma((float4)(a1[t]), row, s1);
+            s2 = fma((float4)(a2[t]), row, s2);
+            s3 = fma((float4)(a3[t]), row, s3);
+        }
+    }
+    c[(y+0)*stride+x] = s0;
+    c[(y+1)*stride+x] = s1;
+    c[(y+2)*stride+x] = s2;
+    c[(y+3)*stride+x] = s3;
+}
+__kernel void tall(__global const float4 *restrict a,
+                      __global const float4 *restrict b,
+                      __global float4 *restrict c) {
+    const uint stride = N/4;
+    uint x = get_global_id(0), y = 8*get_global_id(1);
+    float4 s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    float4 s4 = 0.0f, s5 = 0.0f, s6 = 0.0f, s7 = 0.0f;
+    for (uint k = 0; k < stride; ++k) {
+        float4 a0 = a[(y+0)*stride+k], a1 = a[(y+1)*stride+k];
+        float4 a2 = a[(y+2)*stride+k], a3 = a[(y+3)*stride+k];
+        float4 a4 = a[(y+4)*stride+k], a5 = a[(y+5)*stride+k];
+        float4 a6 = a[(y+6)*stride+k], a7 = a[(y+7)*stride+k];
+        #pragma unroll
+        for (uint t = 0; t < 4; ++t) {
+            float4 row = b[(4*k+t)*stride+x];
+            s0 = fma((float4)(a0[t]), row, s0);
+            s1 = fma((float4)(a1[t]), row, s1);
+            s2 = fma((float4)(a2[t]), row, s2);
+            s3 = fma((float4)(a3[t]), row, s3);
+            s4 = fma((float4)(a4[t]), row, s4);
+            s5 = fma((float4)(a5[t]), row, s5);
+            s6 = fma((float4)(a6[t]), row, s6);
+            s7 = fma((float4)(a7[t]), row, s7);
+        }
+    }
+    c[(y+0)*stride+x] = s0;
+    c[(y+1)*stride+x] = s1;
+    c[(y+2)*stride+x] = s2;
+    c[(y+3)*stride+x] = s3;
+    c[(y+4)*stride+x] = s4;
+    c[(y+5)*stride+x] = s5;
+    c[(y+6)*stride+x] = s6;
+    c[(y+7)*stride+x] = s7;
+}
+"#)
+    source.to_str() ?? ""
+}
+
+test "matrix rejects unsupported dimensions" {
+    assert matrix(7) == "" && matrix(0) == "" && matrix(65536) == ""
+}

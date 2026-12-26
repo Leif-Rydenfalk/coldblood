@@ -1,0 +1,43 @@
+// foreman/win-8582 · GPU command ABI. Handles are scoped to one queue.
+namespace coldblood
+
+pub extern service Gpu {
+    fn open(ordinal: u32) -> u64 = "cb_open";
+    fn close(q: u64) -> i32 = "cb_close";
+    fn info(q: u64, mut dst: [u8]) -> i32 = "cb_info";
+    fn log(q: u64, mut dst: [u8]) -> i32 = "cb_log";
+    fn status(q: u64) -> i32 = "cb_status";
+    fn buffer(q: u64, bytes: u64) -> u64 = "cb_buffer";
+    fn program(q: u64, source: [u8]) -> u64 = "cb_program";
+    fn kernel(q: u64, program: u64, name: [u8]) -> u64 = "cb_kernel";
+    fn release(q: u64, id: u64) -> i32 = "cb_release";
+    fn bind(q: u64, k: u64, index: u32, buf: u64) -> i32 = "cb_bind";
+    fn value(q: u64, k: u64, index: u32, data: [u8]) -> i32 = "cb_value";
+    fn uint(q: u64, k: u64, index: u32, x: u32) -> i32 = "cb_uint";
+    fn float(q: u64, k: u64, index: u32, x: f32) -> i32 = "cb_float";
+    fn local(q: u64, k: u64, index: u32, bytes: u64) -> i32 = "cb_local";
+    fn write(q: u64, buf: u64, offset: u64, src: [u8]) -> i32 = "cb_write";
+    fn read(q: u64, buf: u64, offset: u64, mut dst: [u8]) -> i32 = "cb_read";
+    fn write_f32(q: u64, buf: u64, offset: u64, src: [f32]) -> i32 = "cb_write_f32";
+    fn read_f32(q: u64, buf: u64, offset: u64, mut dst: [f32]) -> i32 = "cb_read_f32";
+    fn write_u32(q: u64, buf: u64, offset: u64, src: [u32]) -> i32 = "cb_write_u32";
+    fn read_u32(q: u64, buf: u64, offset: u64, mut dst: [u32]) -> i32 = "cb_read_u32";
+    fn copy(q: u64, src: u64, dst: u64, from_byte: u64, to_byte: u64, bytes: u64) -> i32 = "cb_copy";
+    fn fill(q: u64, dst: u64, pattern: u32, offset: u64, bytes: u64) -> i32 = "cb_fill";
+    fn submit(q: u64, commands: [u64], repeat: u32) -> i32 = "cb_submit";
+    fn finish(q: u64) -> i32 = "cb_finish";
+}
+
+pub fn dispatch(mut list: Vec<u64>, k: u64, x: u64, y: u64, z: u64, lx: u64, ly: u64, lz: u64) {
+    list.push(k)
+    list.push(x)
+    list.push(y)
+    list.push(z)
+    list.push(lx)
+    list.push(ly)
+    list.push(lz)
+}
+
+pub fn linear(mut list: Vec<u64>, k: u64, count: u64) {
+    dispatch(mut list, k, count, 1, 1, 0, 0, 0)
+}

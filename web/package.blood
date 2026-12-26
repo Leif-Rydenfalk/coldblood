@@ -1,0 +1,9 @@
+Package {
+    name: "coldblood.web"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["cb_*", "transform"]
+        common: Link { ld_flags: ["--allow-undefined", "--export-memory"] }
+    }
+}

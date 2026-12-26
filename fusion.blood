@@ -1,0 +1,68 @@
+// foreman/win-8582 · FP32 elementwise code generation with one store per lane.
+namespace coldblood
+
+pub enum Op {
+    Add(u32)
+    Multiply(u32)
+    Relu
+    Silu
+    Tanh
+    Square
+}
+
+// Plane-major storage. Plane 0 is the initial accumulator. Plane indices
+// are constants in the compiled program. Only the output is materialized.
+pub fn fuse(ops: Vec<Op>, planes: u32) -> str {
+    if planes == 0 { return "" }
+    let code = std.bytes.Bytes.new()
+    code.push_str("__kernel void fused(__global const float *x, __global float *y, uint n) {\n")
+    code.push_str("size_t i=get_global_id(0); if(i>=n) return; float a=x[i];\n")
+    for j in 0..ops.len() {
+        match ops[j] {
+            .Add(p) => {
+                if p >= planes { return "" }
+                code.push_str("a+=x[(size_t)$p*n+i];\n")
+            },
+            .Multiply(p) => {
+                if p >= planes { return "" }
+                code.push_str("a*=x[(size_t)$p*n+i];\n")
+            },
+            .Relu => code.push_str("a=fmax(a,0.0f);\n"),
+            .Silu => code.push_str("a=a/(1.0f+exp(-a));\n"),
+            .Tanh => code.push_str("a=tanh(a);\n"),
+            .Square => code.push_str("a*=a;\n"),
+        }
+    }
+    code.push_str("y[i]=a; }")
+    code.to_str() ?? ""
+}
+
+test "fusion rejects references beyond the plane count" {
+    assert fuse([.Add(2)], 2) == ""
+}
+
+test "fused affine relu square tolerates excess lanes" {
+    provide { Gpu } {
+        let q = Gpu.open(0)
+        assert q != 0
+        let code = fuse([.Multiply(1), .Add(2), .Relu, .Square], 3)
+        let p = Gpu.program(q, code)
+        let k = Gpu.kernel(q, p, "fused")
+        assert p != 0 && k != 0
+        let x = Gpu.buffer(q, 36)
+        let y = Gpu.buffer(q, 16)
+        let values: Vec<f32> = [-1.0, 2.0, 5.0, 4.0, 3.0, 2.0, 1.0, 2.0, -1.0]
+        assert Gpu.write_f32(q, x, 0, values) == 0
+        assert Gpu.fill(q, y, 0, 0, 16) == 0
+        assert Gpu.bind(q, k, 0, x) == 0
+        assert Gpu.bind(q, k, 1, y) == 0
+        assert Gpu.uint(q, k, 2, 3) == 0
+        let cmds: Vec<u64> = []
+        linear(mut cmds, k, 64)
+        assert Gpu.submit(q, cmds, 1) == 0
+        let result = Vec.filled<f32>(4, -1.0)
+        assert Gpu.read_f32(q, y, 0, mut result) == 0
+        assert result[0] == 0.0 && result[1] == 64.0 && result[2] == 81.0 && result[3] == 0.0
+        assert Gpu.close(q) == 0
+    }
+}

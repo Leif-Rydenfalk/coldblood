@@ -1,0 +1,124 @@
+// foreman/win-8582.1
+namespace coldblood
+
+priv fn gemm_source() -> str {
+    let source = std.bytes.Bytes.new()
+    source.push_str(matrix(256))
+    source.push_str(r#"
+#define TILE 16
+__kernel void naive(__global const float *a, __global const float *b, __global float *c) {
+    uint x = get_global_id(0), y = get_global_id(1);
+    float sum = 0.0f;
+    for (uint k = 0; k < N; ++k)
+        sum += a[y*N+k] * b[k*N+x];
+    c[y*N+x] = sum;
+}
+
+__kernel void tiled(__global const float *a, __global const float *b, __global float *c) {
+    uint x = get_global_id(0), y = get_global_id(1);
+    uint u = get_local_id(0), v = get_local_id(1);
+    __local float left[TILE][TILE];
+    __local float right[TILE][TILE];
+    float sum = 0.0f;
+    for (uint k = 0; k < N; k += TILE) {
+        left[v][u] = a[y*N+k+u];
+        right[v][u] = b[(k+v)*N+x];
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (uint t = 0; t < TILE; ++t)
+            sum += left[v][t] * right[t][u];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    c[y*N+x] = sum;
+}
+
+"#)
+    source.to_str() ?? ""
+}
+
+priv fn measure_gemm(q: u64, program: u64, name: str, a: u64, b: u64, expected: Vec<f32>) needs { Gpu } {
+    let c = Gpu.buffer(q, 4*expected.len())
+    let k = Gpu.kernel(q, program, name)
+    assert c != 0 && k != 0
+    assert Gpu.bind(q, k, 0, a) == 0
+    assert Gpu.bind(q, k, 1, b) == 0
+    assert Gpu.bind(q, k, 2, c) == 0
+    let commands: Vec<u64> = []
+    if name == "tall" {
+        dispatch(mut commands, k, 64, 32, 1, 32, 2, 1)
+    } else if name == "blocked" {
+        dispatch(mut commands, k, 64, 64, 1, 16, 4, 1)
+    } else {
+        dispatch(mut commands, k, 256, 256, 1, 16, 16, 1)
+    }
+    // Warm up outside the timer, then poison every output lane with a NaN.
+    assert Gpu.submit(q, commands, 1) == 0
+    assert Gpu.fill(q, c, 2143289344, 0, 4*expected.len()) == 0
+    assert Gpu.finish(q) == 0
+    let start = std.perf.now_ns()
+    assert Gpu.submit(q, commands, 20) == 0
+    assert Gpu.finish(q) == 0
+    let elapsed = std.perf.now_ns() - start
+    let result = Vec.filled<f32>(expected.len(), 0.0)
+    assert Gpu.read_f32(q, c, 0, mut result) == 0
+    for i in 0..expected.len() { assert result[i] == expected[i] }
+    assert elapsed > 0
+    let gflops = 671088640.0 / elapsed.to_f64()
+    let _ = dbg("FP32 GEMM $name n=256 repeats=20 ns=$elapsed GFLOPS=$gflops verified=65536")
+    assert Gpu.release(q, k) == 0
+    assert Gpu.release(q, c) == 0
+}
+
+test "FP32 GEMM hardware comparison" {
+    provide { Gpu } {
+        let q = Gpu.open(0)
+        assert q != 0
+        let program = Gpu.program(q, gemm_source())
+        assert program != 0
+        let n: u64 = 256
+        let a = Vec.filled<f32>(n*n, 0.0)
+        let b = Vec.filled<f32>(n*n, 0.0)
+        let expected = Vec.filled<f32>(n*n, 0.0)
+        // Small signed integers keep all products and partial sums exact in FP32.
+        for i in 0..(n*n) {
+            a[i] = ((i*13 + i/7) % 17).to_f32() - 8.0
+            b[i] = ((i*23 + i/11) % 19).to_f32() - 9.0
+        }
+        for y in 0..n {
+            for k in 0..n {
+                let v = a[y*n+k]
+                for x in 0..n { expected[y*n+x] += v*b[k*n+x] }
+            }
+        }
+        let cpu = Vec.filled<f32>(n*n, 0.0)
+        let left = Gpu.buffer(q, 4*n*n)
+        let right = Gpu.buffer(q, 4*n*n)
+        assert left != 0 && right != 0
+        assert Gpu.write_f32(q, left, 0, a) == 0
+        assert Gpu.write_f32(q, right, 0, b) == 0
+        let names = ["naive", "tiled", "blocked", "tall"]
+        // Rotate all five positions to spread thermal and scheduling bias.
+        for round in 0..15 {
+            for turn in 0..5 {
+                let index = (round + turn) % 5
+                if index < 4 {
+                    measure_gemm(q, program, names[index], left, right, expected)
+                    continue
+                }
+                provide { blas.cblas.Sys, blas.cblas.Live } {
+                    blas.Blas.sgemm(.NoTrans, .NoTrans, n, n, n, 1.0, a, n, b, n, 0.0, mut cpu, n)?
+                    let start = std.perf.now_ns()
+                    for rep in 0..20 {
+                        blas.Blas.sgemm(.NoTrans, .NoTrans, n, n, n, 1.0, a, n, b, n, 0.0, mut cpu, n)?
+                    }
+                    let elapsed = std.perf.now_ns() - start
+                    for i in 0..expected.len() { assert cpu[i] == expected[i] }
+                    let _ = dbg("FP32 GEMM blas.cblas n=256 repeats=20 ns=$elapsed verified=65536")
+                }
+            }
+        }
+        assert Gpu.release(q, left) == 0
+        assert Gpu.release(q, right) == 0
+        assert Gpu.release(q, program) == 0
+        assert Gpu.close(q) == 0
+    }
+}

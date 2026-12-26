@@ -1,0 +1,88 @@
+// foreman/win-8582 · Hardware checks for two independent kernel packages
+namespace coldblood
+
+priv fn bound(q: u64, p: u64, name: str, buffers: Vec<u64>) -> u64 needs { Gpu } {
+    let k = Gpu.kernel(q, p, name)
+    assert k != 0
+    for i in 0..buffers.len() { assert Gpu.bind(q, k, i.to_u32(), buffers[i]) == 0 }
+    k
+}
+
+test "Cold Rings resolves overlap and clipping on hardware" {
+    provide { Gpu } {
+        let q = Gpu.open(0)
+        let p = Gpu.program(q, cold_rings.source())
+        assert p != 0
+        let src: Vec<u32> = [0xffffffff, 7, 5, 0xff0000, 9, 8, 4, 0xff00, 9, 8, 4, 0xaa00ff]
+        let n: u64 = 20 * 16
+        let rings = Gpu.buffer(q, src.len()*4)
+        let owners = Gpu.buffer(q, n*4)
+        let pixels = Gpu.buffer(q, n*4)
+        assert Gpu.write_u32(q, rings, 0, src) == 0
+        assert Gpu.fill(q, owners, 0, 0, n*4) == 0
+        let draw = bound(q, p, "cold_rings_draw", [rings, owners])
+        let resolve = bound(q, p, "cold_rings_resolve", [rings, owners, pixels])
+        assert Gpu.uint(q, draw, 2, 3) == 0
+        assert Gpu.uint(q, resolve, 5, 3) == 0
+        for k in [draw, resolve] {
+            assert Gpu.uint(q, k, 3, 20) == 0
+            assert Gpu.uint(q, k, 4, 16) == 0
+        }
+        let cmd: Vec<u64> = []
+        linear(mut cmd, draw, 3)
+        linear(mut cmd, resolve, n)
+        assert Gpu.submit(q, cmd, 2) == 0
+        let result = Vec.filled<u8>(n*4, 0)
+        assert Gpu.read(q, pixels, 0, mut result) == 0
+        let expected = cold_rings.reference(src, 20, 16)
+        for i in 0..result.len() { assert result[i] == expected[i] }
+        assert Gpu.close(q) == 0
+    }
+}
+
+test "Cold Physics pressure and density cross a grid boundary" {
+    provide { Gpu } {
+        let q = Gpu.open(0)
+        let p = Gpu.program(q, cold_physics.source())
+        assert p != 0
+        let pos = Gpu.buffer(q, 48)
+        let attr = Gpu.buffer(q, 24)
+        let heads = Gpu.buffer(q, 64)
+        let next = Gpu.buffer(q, 12)
+        let out = Gpu.buffer(q, 48)
+        let coords: Vec<f32> = [3.5, 4.0, 0.5, 0.0, 4.5, 4.0, -0.5, 0.0, 12.0, 8.0, 0.0, 0.0]
+        let properties: Vec<f32> = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+        assert Gpu.write_f32(q, pos, 0, coords) == 0
+        assert Gpu.write_f32(q, attr, 0, properties) == 0
+        let clear = bound(q, p, "clear_grid", [heads])
+        let index = bound(q, p, "index_grid", [pos, heads, next])
+        let density = bound(q, p, "density_grid", [pos, attr, heads, next, out])
+        let solve = bound(q, p, "solve_grid", [pos, attr, heads, next, out])
+        let cmd: Vec<u64> = []
+        linear(mut cmd, clear, 16)
+        for k in [index, density, solve] {
+            let at: u32 = if k == index { 3 } else { 5 }
+            assert Gpu.uint(q, k, at, 4) == 0
+            assert Gpu.uint(q, k, at+1, 4) == 0
+            assert Gpu.float(q, k, at+2, 4.0) == 0
+            linear(mut cmd, k, 3)
+        }
+        assert Gpu.submit(q, cmd, 1) == 0
+        let result = Vec.filled<f32>(12, 0.0)
+        assert Gpu.read_f32(q, out, 0, mut result) == 0
+        let particles: Vec<cold_physics.Particle> = []
+        for i in 0..3 {
+            particles.push(cold_physics.Particle { x: coords[4*i].to_f64(), y: coords[4*i+1].to_f64(),
+                u: coords[4*i+2].to_f64(), v: 0.0, radius: 1.0, inv: 1.0 })
+        }
+        let expected = cold_physics.reference(particles)
+        for i in 0..3 {
+            let e = expected[i]
+            assert std.f64.abs(result[4*i].to_f64() - e.du) < 0.00001
+            assert std.f64.abs(result[4*i+1].to_f64() - e.dv) < 0.00001
+            assert std.f64.abs(result[4*i+2].to_f64() - e.density) < 0.00001
+            assert result[4*i+3] == e.contacts.to_f32()
+        }
+        assert Gpu.close(q) == 0
+    }
+}
